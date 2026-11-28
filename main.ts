@@ -5,9 +5,11 @@
 // choose filters per scanline (fixed, minimum-sum, fewest-pairs, and a
 // per-row brute-force scored by a small zlib run against the previous 32 KiB),
 // then compress the winner with zlib level 9 (memLevel 8 and 9, filtered
-// strategy tried on the winner) and keep the smallest stream. Deterministic:
-// no clock, no randomness, no environment input beyond the input/output dirs.
-import { inflateSync, deflateSync, constants } from 'node:zlib';
+// strategy tried on the winner, plus a sync-flush split at 128/256/384 KiB
+// which lets each block pick its own Huffman table) and keep the smallest
+// stream. Deterministic: no clock, no randomness, no environment input
+// beyond the input/output dirs.
+import { inflateSync, deflateSync, constants, Deflate } from 'node:zlib';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -336,8 +338,31 @@ function pngOfForm(form: Form, idat: Uint8Array): Uint8Array {
   return pngOf(chunks);
 }
 
+// One zlib stream with a Z_SYNC_FLUSH every `every` bytes: each block gets
+// its own Huffman table while the 32 KiB dictionary stays live across the
+// flush, which beats a single block by ~1-2% on screenshot data.
+function deflateSyncFlush(data: Uint8Array, every: number): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    const d = new Deflate({ level: 9, memLevel: 9 });
+    const chunks: Buffer[] = [];
+    d.on('data', (c: Buffer) => chunks.push(c));
+    d.on('error', reject);
+    d.on('end', () => resolve(Buffer.concat(chunks)));
+    let at = 0;
+    const step = (): void => {
+      if (at >= data.length) { d.end(); return; }
+      const end = Math.min(data.length, at + every);
+      d.write(data.subarray(at, end));
+      at = end;
+      if (at < data.length) d.flush(constants.Z_SYNC_FLUSH, step);
+      else d.end();
+    };
+    step();
+  });
+}
+
 // ---- per-image squeeze ----
-function squeeze(rgba: Uint8Array): Uint8Array {
+async function squeeze(rgba: Uint8Array): Promise<Uint8Array> {
   const forms = formsOf(rgba);
   let best: { bytes: number; png: Uint8Array } | null = null;
   for (const form of forms) {
@@ -368,6 +393,11 @@ function squeeze(rgba: Uint8Array): Uint8Array {
       const zz = deflateSync(formBest.data, opts);
       if (zz.length + form.overhead < bestBytes) { bestBytes = zz.length + form.overhead; bestZ = zz; }
     }
+    // Sync-flush splits of the winning stream, kept only when smaller.
+    for (const every of [131072, 262144, 393216]) {
+      const zz = await deflateSyncFlush(formBest.data, every);
+      if (zz.length + form.overhead < bestBytes) { bestBytes = zz.length + form.overhead; bestZ = zz; }
+    }
     const png = pngOfForm(form, bestZ);
     if (best === null || png.length < best.bytes) best = { bytes: png.length, png };
   }
@@ -376,8 +406,11 @@ function squeeze(rgba: Uint8Array): Uint8Array {
 }
 
 // ---- main ----
-for (const id of readdirSync(INPUT).sort()) {
-  const rgba = decodePng(new Uint8Array(readFileSync(join(INPUT, id, 'image.png'))));
-  mkdirSync(join(OUTPUT, id), { recursive: true });
-  writeFileSync(join(OUTPUT, id, 'image.png'), squeeze(rgba));
+async function main(): Promise<void> {
+  for (const id of readdirSync(INPUT).sort()) {
+    const rgba = decodePng(new Uint8Array(readFileSync(join(INPUT, id, 'image.png'))));
+    mkdirSync(join(OUTPUT, id), { recursive: true });
+    writeFileSync(join(OUTPUT, id, 'image.png'), await squeeze(rgba));
+  }
 }
+await main();

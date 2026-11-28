@@ -22,8 +22,10 @@ How it squeezes, losslessly:
   heuristic, the fewest-distinct-pairs heuristic, and a per-row
   brute-force scored by a small zlib run against the previous 32 KiB.
 - Compresses the winning filtered stream with zlib level 9 (memLevel 8
-  and 9, and the filtered strategy tried on the winner) and keeps the
-  smallest stream.
+  and 9, and the filtered strategy tried on the winner), plus a
+  Z_SYNC_FLUSH split at 128/256/384 KiB so each block gets its own
+  Huffman table while the dictionary stays live, and keeps the smallest
+  stream.
 
 Deterministic: no clock, no randomness, two runs write the same bytes.
 
@@ -33,7 +35,8 @@ Deterministic: no clock, no randomness, two runs write the same bytes.
 mkdir -p out && MAKEFUN_INPUT_DIR=practice/input MAKEFUN_OUTPUT_DIR=out node main.ts
 ```
 
-Local practice score (kit practice set, 8 instances): **705,452**
+Local practice score (kit practice set, 8 instances): **711,661**
 (house baseline fixed-paeth: 420,399; scale compressor: 666,661).
-Per-instance: i001 718, i002 706, i003 674, i004 696, i005 742,
-i006 691, i007 702, i008 714 (points of 1,000).
+Per-instance: i001 729, i002 712, i003 686, i004 697, i005 749,
+i006 691, i007 706, i008 725 (points of 1,000). v1 scored 705,452;
+the sync-flush split added 6,209. Runtime ~30 s locally for the set.
